@@ -1,3 +1,32 @@
+The squawk source code can be compiled by the following command:
+$ java -jar build.jar
+$ java -jar build.jar -prod -o2 -mac rom cldc translator
+This will create ./squawk executable. 
+
+I need to add a Makefile compilation script, not CMake, to replace the above building script. I don't want build.jar or any other jar file tools included in the Makefile, unless is really necessary. The reason is, the build script is hidden if using build.jar. 
+
+I prefer Makefile is more human readable format, efficiency is not important at all.
+
+----- reply from github copilot
+47 commands, 5 edits, 31 thoughts
+Added squawk/Makefile (GNU Make) to build Squawk with the steps made explicit (no java -jar build.jar invocation).
+What it does (matches the original commands)
+make / make squawk runs the equivalent of:
+1. java -jar build.jar (default build)
+2. java -jar build.jar -prod -o2 -mac rom cldc translator (prod ROM + ./squawk)
+make rom runs only the ROM/executable step: -prod -o2 -mac rom cldc translator
+make cldc / make translator build those modules individually
+make clean / make info / make help-builder for maintenance
+How it avoids the hidden jar build script
+Compiles the builder from source (builder/src) into builder/classes (same steps as builder/bld.sh, but spelled out in the Makefile).
+Runs the builder directly as java -cp ... com.sun.squawk.builder.Build ... instead of using build.jar / build-commands.jar.
+Notes (necessary existing deps)
+Still requires a JDK (javac/java/jar); JAVA_HOME is auto-detected but can be overridden (e.g. make JAVA_HOME=/path/to/jdk).
+The builder source itself depends on two jars already in the repo (tools/retroweaver-all-squawk.jar, vm2c/lib/openjdk-javac-6-b12.jar); the Makefile uses them on the classpath because the builder code requires them, but it does not invoke build.jar/other build-tool jars.
+Run from the Squawk source directory: cd squawk && make (produces squawk/squawk).
+Build · Big Pickle · 12m 18s · 58.5 tok/s
+
+=====
 I want to change the source code inside squawk directory into maven style. This squawk is a J2ME VM written by Java, and C. The source code is very old, without maintenance for many years. Sometimes code with not compatible with current version for Java compiler and C compiler. I am using Java version 1.8 (aka version 8) and gcc compiler. 
 
 The squawk source code can be compiled by the following command:
