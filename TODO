@@ -1,88 +1,33 @@
-The squawk source code can be compiled by the following command:
+Task:
+1. make sure cheehow can access to this branch
+2. convert the squawk-mirror source code to maven style.
+3. this TODO file can be deleted after task completed. So no need to commit TODO file.
+
+Compile environment:
+java version 1.8
+
+$ java -version
+openjdk version "1.8.0_514"
+$ git clone https://github.com/squawk-mirror/squawk
+$ cd squawk
 $ java -jar build.jar
+==> error
+./debugger-proxy/preprocessed/com/sun/squawk/debugger/sdp/SDP.java:650: error: exception SocketException is never thrown in body of corresponding try statement
+        	} catch (SocketException e) {
+
+
+Solution: Just comment on the try catch.
+
 $ java -jar build.jar -prod -o2 -mac rom cldc translator
-This will create ./squawk executable. 
+⇒ generate ./squawk binary?
+$ ./squawk -version
+==> 
+32 bit squawk:
+    debug code disabled
+    assertions disabled
+    tracing disabled
+    floating point supported
+    bootstrap suite: 
+    symbols stripped in library mode
 
-I need to add a Makefile compilation script, not CMake, to replace the above building script. I don't want build.jar or any other jar file tools included in the Makefile, unless is really necessary. The reason is, the build script is hidden if using build.jar. 
-
-I prefer Makefile is more human readable format, efficiency is not important at all.
-
------ reply from github copilot
-47 commands, 5 edits, 31 thoughts
-Added squawk/Makefile (GNU Make) to build Squawk with the steps made explicit (no java -jar build.jar invocation).
-What it does (matches the original commands)
-make / make squawk runs the equivalent of:
-1. java -jar build.jar (default build)
-2. java -jar build.jar -prod -o2 -mac rom cldc translator (prod ROM + ./squawk)
-make rom runs only the ROM/executable step: -prod -o2 -mac rom cldc translator
-make cldc / make translator build those modules individually
-make clean / make info / make help-builder for maintenance
-How it avoids the hidden jar build script
-Compiles the builder from source (builder/src) into builder/classes (same steps as builder/bld.sh, but spelled out in the Makefile).
-Runs the builder directly as java -cp ... com.sun.squawk.builder.Build ... instead of using build.jar / build-commands.jar.
-Notes (necessary existing deps)
-Still requires a JDK (javac/java/jar); JAVA_HOME is auto-detected but can be overridden (e.g. make JAVA_HOME=/path/to/jdk).
-The builder source itself depends on two jars already in the repo (tools/retroweaver-all-squawk.jar, vm2c/lib/openjdk-javac-6-b12.jar); the Makefile uses them on the classpath because the builder code requires them, but it does not invoke build.jar/other build-tool jars.
-Run from the Squawk source directory: cd squawk && make (produces squawk/squawk).
-Build · Big Pickle · 12m 18s · 58.5 tok/s
-
-=====
-I want to change the source code inside squawk directory into maven style. This squawk is a J2ME VM written by Java, and C. The source code is very old, without maintenance for many years. Sometimes code with not compatible with current version for Java compiler and C compiler. I am using Java version 1.8 (aka version 8) and gcc compiler. 
-
-The squawk source code can be compiled by the following command:
-$ java -jar build.jar
-$ java -jar build.jar -prod -o2 -mac rom cldc translator
-This will create ./squawk executable. 
-
-There is a small issue compiling on the existing environment. The C compiler complained about -nsl library. 
-
-Existing compilation make use of the build.jar.
-
-Analyse for me, is it workable to convert the source code to maven structure. Is it a good choice to do it? Or you have a better solution or any suggestion?
-
------ github copilot reply
-
-Short answer
-Technically workable, but a bad trade. Don't restructure squawk/ into a Maven source tree. Keep the existing build.jar toolchain, fix the handful of real compiler incompatibilities (starting with -lnsl), and move the C/firmware build to CMake (or Make) with an ARM cross-compiler for the Pico 2. Optionally wrap the whole thing from the root pom.xml if you want Maven as a front-end — without moving any Squawk source files.
-
-Why: what build.jar actually does
-It isn't a simple javac + gcc wrapper. It's a complete VM bootstrap pipeline:
-Layer	Evidence
-Launcher + engine	squawk/build.jar is only Launcher.class; it loads squawk/build-commands.jar (≈100 builder classes + RetroWeaver) and JDK 8 tools.jar
-13 Java modules	*/builder.properties (cldc, translator, hosted-support, romizer, mapper, debugger, imp, ssl, vm2c, …), each with its own classpath and j2me=true/false
-Custom Java preprocessor	/*if[FLAG]*/, //if[FLAG], /*S64[...]*/, /*if[JAVA5SYNTAX]*/ — 956 directives across 167 Java files, driven by ~60 flags in squawk/build.properties
-CLDC java.* sources	squawk/cldc/src/java/lang/*.java etc. must be compiled against CLDC, not the host JDK, then retro-weaved to 1.2 bytecode and preverified with the 32-bit tools/linux-x86/preverify
-Code generators	OPC, Mnemonics, OperandStackEffect, Verifier, SwitchDotC, JNAGen (cldc-native-declarations-gen), vm2c (Java→C using OpenJDK 6 javac internals via vm2c/lib/openjdk-javac-6-b12.jar), Macroizer (-mac), .spp C preprocessing
-Bootstrap image + C	RomCommand → romize produces rom.h/rom.h macros, squawk.suite, buildflags.h, vm2c.c.spp, then compiles/links squawk
-Maven assumes "one source tree → compiled classes → jar" with standard dependencies. Squawk needs preprocessing, generated sources, alternate java.* bootclasses, preverification, suite generation, Java-to-C translation, and a native link step. A Maven conversion would mean either:
-1. Calling Squawk's own Preprocessor from Maven plugins — Maven becomes a wrapper around build-commands.jar with no real benefit, or
-2. Rewriting ~2,200 Java files to remove conditional compilation — huge, risky, and destroys the FLOATS / SQUAWK_64 / GC / platform configurability that a Pico 2 port will need.
-The C side is even less Maven-friendly: README.md says this is a port to Raspberry Pi Pico 2 (bare-metal ARM). Host link flags like -lnsl -lpthread -ldl are meaningless for firmware. CMake + arm-none-eabi-gcc is the right tool there.
-What is actually broken on your machine (reproduced)
-1. -lnsl link failure — squawk/builder/src/com/sun/squawk/builder/ccompiler/GccCompiler.java:165:
-suffix = suffix + " -lnsl -lpthread";   // Linux
-suffix = suffix + " -lsocket" + " -lnsl"; // other Unix
-Solaris heritage. On Linux glibc, sockets/NIS are in libc, and 32-bit libnsl isn't installed here → ld: cannot find -lnsl. Removing -lnsl fixes it.
-Important gotcha: editing builder/src/** does nothing until build-commands.jar is rebuilt (builder/bld.sh). That's why the shipped prebuilt jar keeps producing -lnsl.
-2. Builder source doesn't compile on Java 8 — MakeAPI.java (74 errors) and ToDoTaglet.java (6 errors) use JDK 6 com.sun.javadoc APIs removed in JDK 8. The prebuilt jars work on Java 8; rebuilding the builder requires excluding/stubbing those two optional doc commands (I verified this works).
-3. debugger-proxy fails on Java 8 — debugger-proxy/preprocessed/com/sun/squawk/debugger/sdp/SDP.java:650: exception SocketException is never thrown in body of corresponding try statement. Only affects the optional debugger proxy, not rom.
-4. C warnings that will break GCC 14 (-Wimplicit-int / -Wimplicit-function-declaration become errors):
-- vmcore/src/vm/io_native.h:154: typedef (*TaskHandler)(...); → needs a return type, e.g. typedef void (*TaskHandler)(...).
-- vmcore/src/vm/cio.c:315: sha_for_memory_region undeclared → include util/sha.h.
-5. 32-bit default — -m32 is used unless you pass -64. gcc -m32 works here (multilib installed), but a 64-bit host build (-64, SQUAWK_64=true) avoids that dependency.
-Verification: in a scratch copy (/tmp/opencode/squawk-test, your tree untouched), I removed -lnsl, rebuilt build-commands.jar on Java 8 with the two javadoc-only classes stubbed, then ran:
-java -jar build.jar -prod -o2 -mac rom cldc translator
-It linked ./squawk and ./squawk -version ran successfully. So the existing build is very close to working — no Maven migration needed.
-Suggested roadmap
-Phase 1 — Make the existing build reliable (small, high value)
-- Patch GccCompiler.getLinkSuffix() to drop -lnsl on Linux, rebuild build-commands.jar, and commit both source and jar (or add a tools/rebuild-builder.sh run on JDK 8).
-- Fix the two C warnings and the SDP.java catch.
-- Add a top-level build.sh capturing your exact invocation so the build is reproducible.
-- Decide what to do with the nested squawk/.git (2013-era history) and root .gitignore which currently ignores squawk/: vendor as a git submodule/subtree, or merge its history into the outer repo.
-Phase 2 — Separate host tools from target firmware
-- Host: Java 8 + build.jar + romizer + vm2c stay as-is.
-- Target (Pico 2): add CMakeLists.txt + toolchain file for arm-none-eabi-gcc, a new RTS under vmcore/src/rts/ (alongside cortex-m3), linker script, and custom commands for the generated rom.h / vm2c.c.spp / .spp files. Use -nocomp on the rom command when cross-compiling (already supported by RomCommand.java).
-Phase 3 — Optional Maven front-end
-- Keep the root pom.xml as a thin orchestrator: exec-maven-plugin calling java -jar build.jar and cmake --build, with Java 8 toolchain configured. You get Maven's dependency/testing ergonomics for your code without touching Squawk's layout.
-When full Maven conversion would make sense: only if you intend to maintain Squawk's Java codebase long-term and refactor away the preprocessor module by module, starting with host-only modules (mapper, debugger-proxy) while keeping build.jar as a fallback. For a Pico 2 port, that effort buys very little.
-Build · Big Pickle · 6m 36s · 147.8 tok/s
+C Compile error: try to solve it.
