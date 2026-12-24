@@ -1,4 +1,5 @@
 target/
+squawk/
 
 # Compiled class file
 *.class
