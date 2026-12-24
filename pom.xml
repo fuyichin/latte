@@ -21,4 +21,98 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+
+      <!-- Compile C source code using GCC -->
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.5.0</version>
+
+        <executions>
+
+          <!-- Create native output directory -->
+          <execution>
+            <id>create-native-directory</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <executable>mkdir</executable>
+              <arguments>
+                <argument>-p</argument>
+                <argument>${project.build.directory}/native</argument>
+              </arguments>
+            </configuration>
+          </execution>
+
+          <!-- Compile C into a shared library -->
+          <execution>
+            <id>compile-c</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <executable>gcc</executable>
+              <arguments>
+                <argument>-shared</argument>
+                <argument>-fPIC</argument>
+                <argument>-I${java.home}/include</argument>
+                <argument>-I${java.home}/include/linux</argument>
+                <argument>-I${java.home}/../include</argument>
+                <argument>-I${java.home}/../include/linux</argument>
+                <argument>-o</argument>
+                <argument>${project.build.directory}/native/libhello.so</argument>
+                <argument>${project.basedir}/src/main/c/hello.c</argument>
+              </arguments>
+            </configuration>
+          </execution>
+
+          <!-- Compile C unit tests -->
+          <execution>
+              <id>compile-c-tests</id>
+              <phase>test-compile</phase>
+              <goals>
+                  <goal>exec</goal>
+              </goals>
+              <configuration>
+                  <executable>gcc</executable>
+                  <arguments>
+                      <argument>-I${project.basedir}/src/main/c</argument>
+                      <!-- hello.c includes jni.h, so the JDK headers are needed here too -->
+                      <argument>-I${java.home}/include</argument>
+                      <argument>-I${java.home}/include/linux</argument>
+                      <argument>-I${java.home}/../include</argument>
+                      <argument>-I${java.home}/../include/linux</argument>
+                      <argument>-o</argument>
+                      <argument>${project.build.directory}/native/test_hello</argument>
+                      <argument>${project.basedir}/src/main/c/hello.c</argument>
+                      <argument>${project.basedir}/src/test/c/test_hello.c</argument>
+                      <argument>-lcmocka</argument>
+                  </arguments>
+              </configuration>
+          </execution>
+
+          <!-- Run C unit tests -->
+          <execution>
+              <id>run-c-tests</id>
+              <phase>test</phase>
+              <goals>
+                  <goal>exec</goal>
+              </goals>
+              <configuration>
+                  <executable>${project.build.directory}/native/test_hello</executable>
+              </configuration>
+          </execution>
+
+        </executions>
+      </plugin>
+
+    </plugins>
+  </build>
+
 </project>
