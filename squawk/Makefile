@@ -1,134 +1,209 @@
-# source code get from https://github.com/squawk-mirror/squawk
-# Makefile for building the Squawk VM (replaces the build.jar-based scripts).
+# =============================================================================
+# Makefile for the Squawk VM (replaces the build.jar-based build)
+# =============================================================================
 #
-# Original build commands:
-#   java -jar build.jar
-#   java -jar build.jar -prod -o2 -mac rom cldc translator
+# Run from the squawk/ directory:
 #
-# This Makefile avoids invoking build.jar / build-commands.jar directly.
-# It compiles the builder from source and runs the builder main class with an
-# explicit classpath so the build steps are visible here.
+#     make
 #
-# Notes:
-# - Requires a JDK (javac/java/jar). JAVA_HOME is auto-detected if not set.
-# - The builder sources themselves depend on retroweaver and the javac API jar
-#   bundled in this repo (see BUILDER_CP); those are existing tool dependencies.
-# - Efficiency is not a goal; readability is.
+# This is equivalent to the two original commands:
+#
+#     java -jar build.jar
+#     java -jar build.jar -prod -o2 -mac rom cldc translator
+#
+# and produces ./squawk.
+#
+# Why the builder source is compiled here:
+#   Squawk's build is not just javac + gcc. It uses a custom Java preprocessor
+#   (/*if[FLAG]*/ etc.), source generators, CLDC bytecode preverification, a
+#   bootstrap ROM suite generator (Romizer), a Java-to-C translator (vm2c), and
+#   a C macroizer. Those tools are Java programs under builder/src, romizer/src
+#   and vm2c/src. This Makefile compiles them from source instead of running the
+#   opaque build.jar / build-commands.jar, and spells out every stage below.
+#   Builder flags:
+#     -fork   runs each stage in its own JVM (keeps classpaths isolated)
+#     -info   prints every javac / preverify / java / gcc command it executes,
+#             so no step is hidden
+#     -nodeps Make declares the dependency order; the builder does not
+#
+# Jar dependencies that are genuinely necessary (no source in this tree):
+#   tools/retroweaver-all-squawk.jar   bytecode weaver used by the builder
+#   vm2c/lib/openjdk-javac-6-b12.jar   javac 6 internals used by vm2c
+#   $(JAVA_HOME)/lib/tools.jar         JDK 8 compiler tools
+#   build.jar and build-commands.jar are NOT used at all.
+#
+# Small JDK 8 / GCC compatibility fixes applied to the original sources:
+#   - MakeAPI.java and ToDoTaglet.java use com.sun.javadoc (removed in JDK 8);
+#     they are only needed by optional javadoc commands, so they are excluded
+#     and builder/java8-stubs/.../MakeAPI.java is compiled instead.
+#   - GccCompiler.java: dropped Solaris-era -lnsl on Linux.
+#   - debugger-proxy/.../SDP.java: removed a catch of SocketException that
+#     Java 8 rejects as unreachable.
+#   - vmcore/src/vm/io_native.h and vmcore/src/vm/cio.c: fixed two C declarations
+#     that newer GCC versions reject (or warn about).
+# =============================================================================
 
-# ---- configuration ---------------------------------------------------------
+# ---- tool chain -------------------------------------------------------------
 
-# Allow: make JAVA_HOME=/path/to/jdk
+# Override with: make JAVA_HOME=/path/to/jdk8
 JAVA_HOME ?= $(shell dirname $$(dirname $$(readlink -f $$(which java))))
+JAVAC     := $(JAVA_HOME)/bin/javac
+JAVA      := $(JAVA_HOME)/bin/java
+TOOLS_JAR := $(JAVA_HOME)/lib/tools.jar
 
-JAVAC := $(JAVA_HOME)/bin/javac
-JAVA  := $(JAVA_HOME)/bin/java
+ifeq ($(wildcard $(TOOLS_JAR)),)
+$(error JDK 8 is required (missing $(TOOLS_JAR)); set JAVA_HOME to a JDK 8 installation)
+endif
 
-# Builder source/build locations
-BUILDER_SRC      := builder/src
-BUILDER_CLASSES  := builder/classes
+BUILDER_SRC     := builder/src
+BUILDER_CLASSES := builder/classes
+BUILDER_STUB    := builder/java8-stubs/com/sun/squawk/builder/commands/MakeAPI.java
 
-# Classpath for compiling/running the builder.
-# Mirrors builder/bld.sh: builder code + retroweaver + OpenJDK javac API.
-# (These jars already exist in the repo; the builder source depends on them.)
-BUILDER_CP := $(BUILDER_CLASSES):tools/retroweaver-all-squawk.jar:vm2c/lib/openjdk-javac-6-b12.jar
+BUILDER_SOURCES := $(shell find $(BUILDER_SRC) -name '*.java' \
+                    ! -name 'MakeAPI.java' ! -name 'ToDoTaglet.java')
 
-# Builder command (runs com.sun.squawk.builder.Build main class directly)
-BUILDER := $(JAVA) -cp $(BUILDER_CP) com.sun.squawk.builder.Build
+# tools.jar comes before openjdk-javac-6-b12.jar so that the builder's Java
+# compiler is JDK 8's javac (the javac 6 jar is only needed by vm2c).
+BUILDER_CP := $(BUILDER_CLASSES):tools/retroweaver-all-squawk.jar:$(TOOLS_JAR):vm2c/lib/openjdk-javac-6-b12.jar
 
-# Options for the requested "production ROM" build
-ROM_FLAGS := -prod -o2 -mac
+BUILDER := $(JAVA) -cp $(BUILDER_CP) com.sun.squawk.builder.Build -fork -info -nodeps
 
-# Default target: build everything needed and produce the ./squawk executable.
-.PHONY: all
+# ROM / native VM build flags (override with e.g. make ROM_FLAGS="-prod -o2 -mac -64")
+ROM_FLAGS ?= -prod -o2 -mac
+
+.PHONY: all squawk builder prepare rom clean info help
+
 all: squawk
 
-# ---- builder ---------------------------------------------------------------
-# Compiles the Java-based build system from source (replaces `builder/bld.sh`
-# / `java -jar build.jar` bootstrap). No jar is produced; classes are used.
+# ---- stage 0: compile Squawk's build tools from Java source ------------------
 
-.PHONY: builder
 builder: $(BUILDER_CLASSES)/.built
 
-$(BUILDER_CLASSES)/.built:
-	@echo "==> Building the Squawk builder (from source)..."
-	rm -rf $(BUILDER_CLASSES)
+$(BUILDER_CLASSES)/.built: $(BUILDER_STUB) $(BUILDER_SOURCES)
+	@echo "==> Compiling the Squawk builder sources..."
 	mkdir -p $(BUILDER_CLASSES)
-	# Compile launcher classes (small bootstrap set)
-	$(JAVAC) -target 1.5 -source 1.5 -d $(BUILDER_CLASSES) -g \
-		$(BUILDER_SRC)/com/sun/squawk/builder/launcher/*.java
-	# Unpack retroweaver classes into builder classes (as bld.sh does)
-	cd $(BUILDER_CLASSES) && $(JAR) xf ../../tools/retroweaver-all-squawk.jar
-	# Compile the full builder (commands, targets, ccompiler support, etc.)
-	cd builder && $(JAVAC) -cp classes:../vm2c/lib/openjdk-javac-6-b12.jar \
-		-target 1.5 -source 1.5 -d classes -g \
-		$$(find src -name '*.java')
-	touch $(BUILDER_CLASSES)/.built
-	@echo "==> Builder ready."
+	$(JAVAC) -nowarn -source 1.5 -target 1.5 -cp $(BUILDER_CP) \
+		-d $(BUILDER_CLASSES) $(BUILDER_SOURCES) $(BUILDER_STUB)
+	touch $@
 
-# ---- build targets ---------------------------------------------------------
-# These targets invoke the builder main class directly (no build.jar).
-# They are split up so the build structure is visible.
+# ---- stage 1: generate sources and copy vendored phoneME classes ------------
+# Each target below runs exactly one builder command; dependencies are declared
+# in Make so the order is visible here.
 
-# Compile the CLDC Java classes (Squawk core class library).
-.PHONY: cldc
-cldc: builder
-	@echo "==> Compiling CLDC..."
+.PHONY: copyphoneme OPC OperandStackEffect Mnemonics Verifier SwitchDotC \
+        cldc-native-declarations cldc-native-declarations-gen
+
+# Copy the phoneME CLDC/MIDP sources into cldc/phoneme and imp/phoneme
+copyphoneme: builder
+	$(BUILDER) copyphoneme
+
+# Generate cldc/src/com/sun/squawk/vm/OPC.java
+OPC: builder
+	$(BUILDER) OPC
+
+# Generate translator bytecode tables and verifier
+OperandStackEffect: builder
+	$(BUILDER) OperandStackEffect
+
+Mnemonics: builder
+	$(BUILDER) Mnemonics
+
+Verifier: builder
+	$(BUILDER) Verifier
+
+# Generate vmcore/src/vm/switch.c.spp
+SwitchDotC: builder
+	$(BUILDER) SwitchDotC
+
+# Compile Java declarations of native functions, then (optionally) generate JNA glue
+cldc-native-declarations: builder
+	$(BUILDER) cldc-native-declarations
+
+cldc-native-declarations-gen: cldc-native-declarations
+	$(BUILDER) cldc-native-declarations-gen
+
+# ---- stage 2: compile the Java modules --------------------------------------
+# Dependencies mirror the */builder.properties files.
+
+.PHONY: cldc debugger translator hosted-support squawk.jar romizer \
+        debugger-proxy imp javatest-device mapper ssl vm2c
+
+# CLDC core class library: preprocess -> javac -> retroweave/preverify
+cldc: copyphoneme OPC cldc-native-declarations-gen
 	$(BUILDER) cldc
 
-# Compile the translator (Java bytecode -> Squawk suite translator).
-.PHONY: translator
-translator: builder
-	@echo "==> Compiling translator..."
+debugger: cldc
+	$(BUILDER) debugger
+
+translator: cldc OperandStackEffect Mnemonics Verifier
 	$(BUILDER) translator
 
-# Build the bootstrap ROM suite and the native Squawk executable.
+# hosted-support triggers the build of squawk.jar (classes embedded in the VM)
+hosted-support: cldc translator
+	$(BUILDER) hosted-support
+
+squawk.jar: hosted-support
+	$(BUILDER) squawk.jar
+
+romizer: hosted-support cldc translator
+	$(BUILDER) romizer
+
+debugger-proxy: romizer cldc translator hosted-support debugger
+	$(BUILDER) debugger-proxy
+
+imp: cldc
+	$(BUILDER) imp
+
+javatest-device: cldc
+	$(BUILDER) javatest-device
+
+mapper: cldc translator hosted-support
+	$(BUILDER) mapper
+
+ssl: cldc imp
+	$(BUILDER) ssl
+
+vm2c: cldc
+	$(BUILDER) vm2c
+
+# All Java tools/modules needed before building the ROM image
+prepare: debugger debugger-proxy imp javatest-device mapper ssl vm2c \
+         SwitchDotC squawk.jar romizer
+
+# ---- stage 3: bootstrap ROM suite + native squawk executable ----------------
 # Equivalent to: java -jar build.jar -prod -o2 -mac rom cldc translator
-#   -prod : production build
-#   -o2   : optimize for speed
-#   -mac  : macroized interpreter (faster)
-#   rom   : generate bootstrap suite + compile/link the VM
-#   cldc translator : modules included in the bootstrap suite
-.PHONY: rom
-rom: builder
-	@echo "==> Building ROM + native squawk executable (flags: $(ROM_FLAGS))..."
+# With -info, every underlying command is printed:
+#   Romizer (builds squawk.suite, rom.h, buildflags.h)
+#   vm2c    (translates Java VM core to vm2c.c.spp)
+#   spp / macroizer (preprocesses *.spp into C sources)
+#   gcc     (compiles fp/*.c, util/sha.c, squawk.c and links ./squawk)
+#   jar     (rebuilds squawk.jar)
+
+rom: prepare
 	$(BUILDER) $(ROM_FLAGS) rom cldc translator
 
-# The squawk executable produced by the ROM build.
-# Step 1 matches: java -jar build.jar
-# Step 2 matches: java -jar build.jar -prod -o2 -mac rom cldc translator
-.PHONY: squawk
-squawk: builder
-	@echo "==> Building squawk (default build + production ROM)..."
-	# Step 1: build all default targets (same as `java -jar build.jar`)
-	$(BUILDER)
-	# Step 2: build production ROM with translator (same as the original command)
-	$(BUILDER) $(ROM_FLAGS) rom cldc translator
-	@echo "==> Done. Executable: ./squawk"
+squawk: rom
+	@echo "==> Built ./squawk (run ./squawk -version to check)"
 
-# ---- convenience / maintenance ---------------------------------------------
+# ---- maintenance ------------------------------------------------------------
 
-# Show builder help (lists available commands/targets).
-.PHONY: help-builder
-help-builder: builder
-	$(BUILDER) -h
-
-# Clean builder classes.
-.PHONY: clean-builder
-clean-builder:
-	rm -rf $(BUILDER_CLASSES)
-
-# Clean build outputs using the builder's own clean command, then builder classes.
-# (Builds the builder first only if needed, so the clean command is available.)
-.PHONY: clean
 clean: builder
 	-$(BUILDER) clean
-	rm -rf $(BUILDER_CLASSES)
+	rm -rf $(BUILDER_CLASSES) squawk
 
-# Print resolved tool paths (useful for debugging the environment).
-.PHONY: info
 info:
 	@echo "JAVA_HOME = $(JAVA_HOME)"
 	@echo "JAVAC     = $(JAVAC)"
-	@echo "JAVA      = $(JAVA)"
+	@echo "TOOLS_JAR = $(TOOLS_JAR)"
 	@echo "BUILDER_CP= $(BUILDER_CP)"
 	@echo "ROM_FLAGS = $(ROM_FLAGS)"
+
+help:
+	@echo "Targets: all (default), squawk, rom, prepare, builder,"
+	@echo "         copyphoneme, OPC, OperandStackEffect, Mnemonics,"
+	@echo "         Verifier, SwitchDotC, cldc-native-declarations,"
+	@echo "         cldc-native-declarations-gen, cldc, debugger,"
+	@echo "         translator, hosted-support, squawk.jar, romizer,"
+	@echo "         debugger-proxy, imp, javatest-device, mapper, ssl,"
+	@echo "         vm2c, clean, info, help"
+	@echo "Override ROM_FLAGS (default: $(ROM_FLAGS)) or JAVA_HOME on the command line."
